@@ -10,23 +10,35 @@ In `Move folders` loopt er altijd hoogstens één overdracht tegelijk. Start je 
 
 Zie [CHANGELOG.md](CHANGELOG.md) voor alle releasewijzigingen.
 
+## Broncode
+
+De app staat in `Sources/`. `Controller.swift` bevat de klasse met alle eigenschappen; de functies zijn per onderwerp verdeeld over extensions:
+
+- `Controller+MainWindow.swift`: hoofdvenster, bron/doel-lijsten, paden, favorieten
+- `Controller+Transfer.swift`, `+Verify.swift`, `+SourceCleanup.swift`: overdracht, controle achteraf, bron opruimen
+- `Controller+Queue.swift`: wachtrij
+- `Controller+Sync.swift`, `+SyncRun.swift`, `+SyncSFM.swift`: syncprofielen, scheduler, uitvoeren, SMB-naamvarianten
+- `Controller+Network.swift`: netwerkschijven koppelen
+- `Controller+Rsync.swift`, `+Progress.swift`: rsync-opties en -processen, voortgang
+- `Controller+Log.swift`, `+Updates.swift`, `+Settings.swift`, `+MenuBar.swift`: log, updates, instellingen, menubalk
+
 ## Build
 
 ```bash
-./scripts/build_release.sh 0.9.30
+./scripts/build_release.sh 0.10.0
 ```
 
 Dit maakt lokaal:
 
 - `MoveFolders.app`
-- `MoveFolders_v0.9.30_share.zip`
-- `MoveFolders_v0.9.30_installer.pkg`
+- `MoveFolders_v0.10.0_share.zip`
+- `MoveFolders_v0.10.0_installer.pkg`
 
 ## Updates
 
 De app controleert bij iedere start automatisch op een nieuwere GitHub Release en toont alleen een melding wanneer een update beschikbaar is. De knop `Updates` kan dezelfde controle handmatig uitvoeren en de `.pkg` installer openen. Het updatevenster toont daarbij de wijzigingen uit `CHANGELOG.md` van de nieuwe release; zijn er versies overgeslagen, dan verschijnen alle tussenliggende versies onder elkaar. Installeren wordt geblokkeerd zolang een overdracht of sync actief is, zodat een actieve rsync-run en het bijbehorende datumherstel niet halverwege worden afgebroken.
 
-Voor gebruik moet in `MoveFolders.swift` deze constante worden ingesteld:
+Voor gebruik moet in `Sources/Controller.swift` deze constante worden ingesteld:
 
 ```swift
 let updateGitHubOwner = "thomasbriet"

@@ -2,7 +2,7 @@
 
 Alle relevante wijzigingen aan MoveFolders worden hier bijgehouden.
 
-## [0.9.30] - 2026-12-07
+## [0.10.0] - 2026-12-07
 
 ### Opgelost
 
@@ -12,11 +12,12 @@ Alle relevante wijzigingen aan MoveFolders worden hier bijgehouden.
 
 ### Gewijzigd
 
+- De broncode is opgesplitst: in plaats van één bestand van 8.300 regels staat de app nu in `Sources/`, verdeeld over 20 bestanden per onderwerp, zoals sync, overdracht, wachtrij, netwerk, log en updates. Het gedrag is ongewijzigd. Iedere regel is één-op-één overgenomen en de app heeft precies dezelfde 53 Objective-C-methoden, waaronder alle delegate-methoden.
 - Het overdrachtslog groeit niet meer onbeperkt. Bij 50 MB wordt het weggezet als `overdrachten.1.log` en de vier meest recente archieven blijven bewaard, samen maximaal ongeveer 250 MB. Een bestaand groot log gaat bij de eerste nieuwe regel in zijn geheel naar `overdrachten.1.log` en verdwijnt na vier rotaties vanzelf.
 
 ### Getest
 
-- 44 controles met echte rsync, de 29 van versie 0.9.29 plus 15 nieuwe. Een doelmap met alleen `.DS_Store` wordt verwijderd en de sync eindigt zonder fout, terwijl `.DS_Store` in bestaande mappen blijft staan. Datumherstel slaat verdwenen paden over, maar meldt een onbereikbare bronschijf en een ontbrekend doelbestand nog steeds als fout. Het log roteert bij de ingestelde grens: precies vier archieven, en de nieuwste regels staan in het huidige log en in het logvenster.
+- 44 controles met echte rsync, de 29 van versie 0.9.29 plus 15 nieuwe; ze slagen allemaal, zowel vóór als na het opsplitsen van de broncode. Een doelmap met alleen `.DS_Store` wordt verwijderd en de sync eindigt zonder fout, terwijl `.DS_Store` in bestaande mappen blijft staan. Datumherstel slaat verdwenen paden over, maar meldt een onbereikbare bronschijf en een ontbrekend doelbestand nog steeds als fout. Het log roteert bij de ingestelde grens: precies vier archieven, en de nieuwste regels staan in het huidige log en in het logvenster.
 
 ## [0.9.29] - 2026-12-07
 
