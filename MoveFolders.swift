@@ -4346,7 +4346,8 @@ class Controller: NSObject, NSWindowDelegate, NSApplicationDelegate, NSMenuDeleg
         relativePath: String,
         srcBase: String,
         dstBase: String,
-        waitForRsyncFinalization: Bool = false
+        waitForRsyncFinalization: Bool = false,
+        keepWaiting: (() -> Bool)? = nil
     ) -> SyncTimestampRepairOutcome {
         guard let sourcePath = safeSyncPath(relativePath: relativePath, basePath: srcBase),
               let destinationPath = safeSyncPath(relativePath: relativePath, basePath: dstBase) else {
@@ -4393,10 +4394,10 @@ class Controller: NSObject, NSWindowDelegate, NSApplicationDelegate, NSMenuDeleg
                     lastReason = error.localizedDescription
                 }
 
-                if !destinationReady && waitForRsyncFinalization && Date() < finalizationDeadline {
+                if !destinationReady && waitForRsyncFinalization && Date() < finalizationDeadline && keepWaiting?() != false {
                     Thread.sleep(forTimeInterval: 0.1)
                 }
-            } while !destinationReady && waitForRsyncFinalization && Date() < finalizationDeadline
+            } while !destinationReady && waitForRsyncFinalization && Date() < finalizationDeadline && keepWaiting?() != false
 
             guard destinationReady else { return .failed(lastReason) }
             try fm.setAttributes([.modificationDate: sourceDate], ofItemAtPath: destinationPath)
@@ -4596,6 +4597,30 @@ class Controller: NSObject, NSWindowDelegate, NSApplicationDelegate, NSMenuDeleg
         var affectedDirectoryPathSet = sfmTransfer.affectedDirectories
         var discoveredSFMPaths: Set<String> = []
         var pendingSyncEntry: (code: String, path: String)?
+        // Het wachten op rsync-afronding gebeurt op een eigen wachtrij. Zou de uitvoerlezer zelf wachten,
+        // dan loopt de pijp vol, blijft rsync staan en haalt ieder volgend bestand de time-out van 15 s.
+        let timestampRepairQueue = DispatchQueue(label: "MoveFolders.sync.timestamps.\(profile.id)")
+        var rsyncExited = false
+
+        func repairTimestampAfterFinalization(_ path: String) {
+            timestampRepairQueue.async {
+                switch self.repairSyncModificationDate(
+                    relativePath: path,
+                    srcBase: srcPath,
+                    dstBase: dstPath,
+                    waitForRsyncFinalization: true,
+                    keepWaiting: { !countQueue.sync { rsyncExited } }
+                ) {
+                case .repaired:
+                    countQueue.sync { timestampRepaired += 1 }
+                case .skipped:
+                    break
+                case .failed(let reason):
+                    countQueue.sync { pendingTimestampPaths.append(path) }
+                    self.log("Sync datumherstel uitgesteld tot na rsync: \(profile.name) | \(path) | \(reason)")
+                }
+            }
+        }
 
         func finalizePendingSyncEntry() {
             let entry = countQueue.sync { () -> (code: String, path: String)? in
@@ -4613,20 +4638,7 @@ class Controller: NSObject, NSWindowDelegate, NSApplicationDelegate, NSMenuDeleg
                 }
                 guard shouldProcess else { return }
                 self.recordTransferLog(status: "SYNC OVERGEZET", relativePath: entry.path, srcBase: srcPath, dstBase: dstPath, detail: "profiel: \(profile.name) | rsync: \(entry.code)")
-                switch self.repairSyncModificationDate(
-                    relativePath: entry.path,
-                    srcBase: srcPath,
-                    dstBase: dstPath,
-                    waitForRsyncFinalization: true
-                ) {
-                case .repaired:
-                    countQueue.sync { timestampRepaired += 1 }
-                case .skipped:
-                    break
-                case .failed(let reason):
-                    countQueue.sync { pendingTimestampPaths.append(entry.path) }
-                    self.log("Sync datumherstel uitgesteld tot na rsync: \(profile.name) | \(entry.path) | \(reason)")
-                }
+                repairTimestampAfterFinalization(entry.path)
             } else if self.syncItemizedEntryIsMetadataOnly(entry.code) {
                 let shouldProcess = countQueue.sync { () -> Bool in
                     let inserted = loggedSyncPaths.insert("metadata:\(entry.path)").inserted
@@ -4636,20 +4648,7 @@ class Controller: NSObject, NSWindowDelegate, NSApplicationDelegate, NSMenuDeleg
                 guard shouldProcess else { return }
                 self.recordTransferLog(status: "SYNC NIET OVERGEZET", relativePath: entry.path, srcBase: srcPath, dstBase: dstPath, detail: "inhoud was al gelijk; alleen metadata/attributen weken af | rsync: \(entry.code)")
                 if self.syncItemizedEntryHasTimeDifference(entry.code) {
-                    switch self.repairSyncModificationDate(
-                        relativePath: entry.path,
-                        srcBase: srcPath,
-                        dstBase: dstPath,
-                        waitForRsyncFinalization: true
-                    ) {
-                    case .repaired:
-                        countQueue.sync { timestampRepaired += 1 }
-                    case .skipped:
-                        break
-                    case .failed(let reason):
-                        countQueue.sync { pendingTimestampPaths.append(entry.path) }
-                        self.log("Sync datumherstel uitgesteld tot na rsync: \(profile.name) | \(entry.path) | \(reason)")
-                    }
+                    repairTimestampAfterFinalization(entry.path)
                 }
             }
         }
@@ -4757,6 +4756,9 @@ class Controller: NSObject, NSWindowDelegate, NSApplicationDelegate, NSMenuDeleg
         } else {
             countQueue.sync { pendingSyncEntry = nil }
         }
+        // rsync is klaar: openstaande datumherstellingen wachten niet meer en worden eerst afgerond.
+        countQueue.sync { rsyncExited = true }
+        timestampRepairQueue.sync {}
         let snapshot = countQueue.sync {
             (transferred, deleted, metadataOnly, transferredPaths, timestampRepaired, pendingTimestampPaths, Array(affectedDirectoryPathSet), discoveredSFMPaths)
         }
