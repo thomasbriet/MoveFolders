@@ -710,7 +710,20 @@ class Controller: NSObject, NSWindowDelegate, NSApplicationDelegate, NSMenuDeleg
     var favoritePresets: [FavoriteTransferPreset] = []
     var lastResumeJob: ResumableTransferJob?
     var pendingTransferQueue: [QueuedTransferRequest] = []
-    var transferInProgress = false
+    // Automatische syncs pauzeren zolang een handmatige overdracht loopt. Het hervatten wacht één
+    // runloop-ronde, zodat een volgende wachtrij-opdracht direct aansluit zonder dat syncs tussendoor starten.
+    var transferInProgress = false {
+        didSet {
+            guard transferInProgress != oldValue else { return }
+            if transferInProgress {
+                pauseSyncsForTransfer()
+            } else {
+                DispatchQueue.main.async {
+                    if !self.transferInProgress { self.resumeSyncsAfterTransfer() }
+                }
+            }
+        }
+    }
     // Resultaten van opeenvolgende wachtrij-opdrachten; de samenvatting volgt pas na de laatste.
     var queueRunSummaries: [TransferSummary] = []
     var queueRunResumeJobs: [ResumableTransferJob] = []
@@ -739,6 +752,9 @@ class Controller: NSObject, NSWindowDelegate, NSApplicationDelegate, NSMenuDeleg
     var syncSFMPathsByProfile: [String: Set<String>] = [:]
     var syncSFMScannedProfileIds: Set<String> = []
     var automaticSyncsPaused = false
+    var syncsPausedForTransfer = false
+    // Syncs die voor een overdracht zijn gestopt; die starten direct na de overdracht opnieuw.
+    var syncProfileIdsInterruptedByTransfer: Set<String> = []
     var startHiddenInMenuBar = false
     var mainFolderListsLoaded = false
     var syncTimer: DispatchSourceTimer?
@@ -1564,6 +1580,62 @@ class Controller: NSObject, NSWindowDelegate, NSApplicationDelegate, NSMenuDeleg
         syncStateQueue.sync { automaticSyncsPaused }
     }
 
+    func syncsArePausedForTransfer() -> Bool {
+        syncStateQueue.sync { syncsPausedForTransfer }
+    }
+
+    func automaticSyncsBlocked() -> Bool {
+        syncStateQueue.sync { automaticSyncsPaused || syncsPausedForTransfer }
+    }
+
+    func syncProfileWasInterruptedByTransfer(_ id: String) -> Bool {
+        syncStateQueue.sync { syncProfileIdsInterruptedByTransfer.contains(id) }
+    }
+
+    // Stopt lopende syncs zodra een handmatige overdracht start; zo concurreren ze niet om dezelfde schijven.
+    func pauseSyncsForTransfer() {
+        let running = syncStateQueue.sync { () -> [(String, Process?)] in
+            syncsPausedForTransfer = true
+            for id in syncRunningProfileIds {
+                syncCancellationRequestedProfileIds.insert(id)
+                syncProfileIdsInterruptedByTransfer.insert(id)
+            }
+            return syncRunningProfileIds.map { ($0, syncActiveProcesses[$0]) }
+        }
+        let names = syncProfiles.filter { profile in running.contains { $0.0 == profile.id } }.map(\.name)
+        let detail = names.isEmpty
+            ? "tijdens de overdracht starten geen automatische syncs"
+            : "gestopt en na de overdracht opnieuw gestart: \(names.joined(separator: ", "))"
+        log("Syncs gepauzeerd voor overdracht: \(detail)")
+        recordTransferLog(status: "SYNCS GEPAUZEERD VOOR OVERDRACHT", relativePath: "Alle syncprofielen", detail: detail)
+        for (profileId, process) in running {
+            updateSyncProgress(profileId: profileId, detail: "onderbreken voor overdracht...")
+            if let process {
+                DispatchQueue.global(qos: .userInitiated).async {
+                    self.terminateSyncProcessTree(process, profileId: profileId)
+                }
+            }
+        }
+        updateStatusItemAppearance()
+        refreshVisibleSyncState()
+    }
+
+    func resumeSyncsAfterTransfer() {
+        let wasPaused = syncStateQueue.sync { () -> Bool in
+            let was = syncsPausedForTransfer
+            syncsPausedForTransfer = false
+            return was
+        }
+        guard wasPaused else { return }
+        log("Syncs hervat na overdracht")
+        recordTransferLog(status: "SYNCS HERVAT NA OVERDRACHT", relativePath: "Alle syncprofielen", detail: "overdracht klaar")
+        updateStatusItemAppearance()
+        refreshVisibleSyncState()
+        DispatchQueue.global(qos: .utility).async {
+            self.tickSyncProfiles()
+        }
+    }
+
     func syncStatusMenuSummary() -> String {
         let state = syncStateQueue.sync { (automaticSyncsPaused, syncRunningProfileIds) }
         let transferActive = progressWindow != nil
@@ -1572,7 +1644,11 @@ class Controller: NSObject, NSWindowDelegate, NSApplicationDelegate, NSMenuDeleg
         if transferActive && !state.1.isEmpty {
             return "Overdracht en \(state.1.count) sync(s) bezig\(queueSuffix)"
         }
-        if transferActive { return "Overdracht bezig\(queueSuffix)" }
+        if transferActive {
+            return syncsArePausedForTransfer()
+                ? "Overdracht bezig\(queueSuffix), syncs gepauzeerd"
+                : "Overdracht bezig\(queueSuffix)"
+        }
         if !state.1.isEmpty { return "\(state.1.count) sync(s) bezig" }
         if state.0 { return "Automatische syncs gepauzeerd" }
         let enabled = syncProfiles.filter { $0.enabled }
@@ -2122,6 +2198,10 @@ class Controller: NSObject, NSWindowDelegate, NSApplicationDelegate, NSMenuDeleg
     }
 
     func requestImmediateSync(_ selectedProfile: SyncProfile) {
+        guard !transferInProgress else {
+            alert("Er loopt een overdracht. Syncs zijn gepauzeerd tot die klaar is en gaan daarna automatisch verder.")
+            return
+        }
         let profile = resolveAndCaptureNetworkPaths(for: selectedProfile)
         guard syncProfilePathsAvailable(profile) else {
             let status = syncWaitingStatus(for: profile)
@@ -3624,6 +3704,8 @@ class Controller: NSObject, NSWindowDelegate, NSApplicationDelegate, NSMenuDeleg
             nextText = "na afronding"
         } else if profile.enabled && automaticSyncsArePaused() {
             nextText = "gepauzeerd"
+        } else if profile.enabled && syncsArePausedForTransfer() {
+            nextText = "na de overdracht"
         } else if profile.enabled, let next = nextSyncDate(for: profile) {
             nextText = fileInfoFormatterQueue.sync { fileInfoFormatter.string(from: next) }
         } else if profile.enabled {
@@ -3889,13 +3971,13 @@ class Controller: NSObject, NSWindowDelegate, NSApplicationDelegate, NSMenuDeleg
     }
 
     func tickSyncProfiles() {
-        guard !automaticSyncsArePaused() else {
+        guard !automaticSyncsBlocked() else {
             refreshStatusItemAppearance()
             return
         }
         let now = Date()
         for original in syncProfilesSnapshot() where original.enabled {
-            if automaticSyncsArePaused() { break }
+            if automaticSyncsBlocked() { break }
             let profile = resolveAndCaptureNetworkPaths(for: original)
             guard syncProfilePathsAvailable(profile) else {
                 showSyncWaiting(profile: profile, status: syncWaitingStatus(for: profile))
@@ -3904,7 +3986,8 @@ class Controller: NSObject, NSWindowDelegate, NSApplicationDelegate, NSMenuDeleg
                 }
                 continue
             }
-            if !automaticSyncsArePaused() && syncProfileIsDue(profile, now: now) {
+            let due = syncProfileIsDue(profile, now: now) || syncProfileWasInterruptedByTransfer(profile.id)
+            if !automaticSyncsBlocked() && due {
                 startSyncRun(profile: profile, manual: false)
             }
         }
@@ -3992,8 +4075,11 @@ class Controller: NSObject, NSWindowDelegate, NSApplicationDelegate, NSMenuDeleg
         }
     }
 
-    func markSyncProfileRunning(_ id: String) -> Bool {
+    // Automatische runs worden in hetzelfde slot geweigerd als de pauze wordt gezet, zodat een
+    // scheduler-tick die net vóór de pauze begon geen sync meer start.
+    func markSyncProfileRunning(_ id: String, automatic: Bool = false) -> Bool {
         let started = syncStateQueue.sync {
+            if automatic && (automaticSyncsPaused || syncsPausedForTransfer) { return false }
             if syncRunningProfileIds.contains(id) { return false }
             syncRunningProfileIds.insert(id)
             return true
@@ -4463,10 +4549,11 @@ class Controller: NSObject, NSWindowDelegate, NSApplicationDelegate, NSMenuDeleg
     }
 
     func startSyncRun(profile: SyncProfile, manual: Bool) {
-        guard markSyncProfileRunning(profile.id) else {
+        guard markSyncProfileRunning(profile.id, automatic: !manual) else {
             if manual { alert("Dit sync-profiel draait al.") }
             return
         }
+        _ = syncStateQueue.sync { syncProfileIdsInterruptedByTransfer.remove(profile.id) }
         resetSyncProgress(profile: profile)
         updateSyncProfile(id: profile.id) { item in
             item.lastStatus = "Bezig..."
@@ -4884,6 +4971,16 @@ class Controller: NSObject, NSWindowDelegate, NSApplicationDelegate, NSMenuDeleg
     }
 
     func finishCancelledSync(_ profile: SyncProfile) {
+        if syncProfileWasInterruptedByTransfer(profile.id) {
+            finishSyncProfile(
+                profile,
+                success: false,
+                status: "Onderbroken voor overdracht; start opnieuw zodra die klaar is",
+                countAsFailure: false,
+                transferLogStatus: "SYNC ONDERBROKEN VOOR OVERDRACHT"
+            )
+            return
+        }
         finishSyncProfile(
             profile,
             success: false,

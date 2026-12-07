@@ -2,6 +2,31 @@
 
 Alle relevante wijzigingen aan MoveFolders worden hier bijgehouden.
 
+## [0.9.29] - 2026-12-07
+
+### Gewijzigd
+
+- Automatische syncs pauzeren zolang een handmatige overdracht loopt, inclusief de hele wachtrij en het opruimen van een bron. Een sync die al bezig is, wordt gestopt en start direct opnieuw zodra de overdracht klaar is. Al overgezette bestanden worden daarbij overgeslagen, zodat er geen werk verloren gaat.
+- Tussen twee wachtrij-opdrachten blijft de pauze staan; syncs gaan pas verder na de laatste opdracht, of wanneer de volgende opdracht wacht op een niet-gekoppeld volume.
+- `Sync nu` is tijdens een overdracht geblokkeerd. Je krijgt dan een melding dat syncs na de overdracht automatisch verdergaan.
+- Het menubalkmenu toont `Overdracht bezig, syncs gepauzeerd`, het syncprofiel toont `volgende: na de overdracht`, en een onderbroken sync krijgt de status `Onderbroken voor overdracht`. Die telt niet als fout. In het overdrachtslog staan `SYNCS GEPAUZEERD VOOR OVERDRACHT`, `SYNC ONDERBROKEN VOOR OVERDRACHT` en `SYNCS HERVAT NA OVERDRACHT`.
+
+### Opgelost
+
+- Een sync kon urenlang bijna stil komen te staan, met precies 15 seconden per bestand. Na ieder bestand wachtte MoveFolders tot rsync dat bestand had afgerond, maar het wachten gebeurde in de thread die de rsync-uitvoer leest. Daardoor liep de pijp vol, viel rsync stil en haalde ieder volgend bestand de time-out. In het overdrachtslog kwam dit sinds augustus ruim 3.700 keer voor, in reeksen tot 897 bestanden achter elkaar.
+- Het datumherstel per bestand draait nu op een eigen wachtrij, zodat de uitvoer altijd gelezen blijft worden. Zodra rsync klaar of gestopt is, wordt er niet meer gewacht; ook stoppen gaat daardoor direct.
+
+### Getest
+
+- Een sync van 20.000 kleine bestanden plus één bestand van 1 GB is nu binnen een halve minuut klaar, waar die eerder 15 seconden per bestand kostte. Alle wijzigingsdatums zijn direct hersteld, niets is uitgesteld, en een controle met rsync vindt geen afwijkende datums.
+- 29 controles met echte rsync op een testmap met 20.000 bestanden. Getest is dat de scheduler tijdens een overdracht niets start en dat een lopende sync stopt en de status `Onderbroken` krijgt zonder dat dat als fout telt. Ook blijft de pauze tussen twee wachtrij-opdrachten staan, is `Sync nu` geblokkeerd en geldt een handmatige pauze nog steeds. Na de overdracht start de sync direct opnieuw en maakt die het doel identiek aan de bron.
+- De overdracht zelf is in de test nagebootst. Het voortgangsvenster en een echte move zijn niet getest.
+
+### Opgeruimd
+
+- Het bronbestand heet nu `MoveFolders.swift`, het icoon `MoveFolders.icns`/`.png`/`.svg`. Het buildscript en de README zijn daarop aangepast.
+- `MoveFolders.code-workspace` opent weer deze projectmap in plaats van een ander project.
+
 ## [0.9.28] - 2026-09-14
 
 ### Opgelost
