@@ -2,6 +2,22 @@
 
 Alle relevante wijzigingen aan MoveFolders worden hier bijgehouden.
 
+## [0.9.30] - 2026-12-07
+
+### Opgelost
+
+- Een map die van de bron is verdwenen, blijft niet langer op het doel staan alleen omdat er nog een `.DS_Store` in zit. Voorheen kon rsync zo'n map niet verwijderen en eindigde iedere sync met "cannot delete non-empty directory" (rsync code 24) en de status mislukt. In het overdrachtslog gebeurde dat ruim 2.700 keer, steeds voor dezelfde mappen. `.DS_Store` wordt nog steeds niet gesynchroniseerd, en in mappen die blijven bestaan blijft het staan.
+- Bij het opstarten test MoveFolders of de gebruikte rsync dit ondersteunt (rsync 3 en openrsync wel, de oude rsync 2.6.9 niet). Zonder ondersteuning blijft het oude gedrag gelden.
+- Datumherstel telt bestanden en mappen die tijdens of door de sync van de bron zijn verdwenen niet meer als fout, bijvoorbeeld `Links` of `Document fonts`. Dat leverde 167 keer een onterechte status mislukt op ("N mapdatums konden niet worden hersteld"). Een onbereikbare bronschijf, of een bestand dat wel op de bron maar niet op het doel staat, blijft gewoon een fout. Bij een move houdt zo'n fout de bron dus nog steeds tegen.
+
+### Gewijzigd
+
+- Het overdrachtslog groeit niet meer onbeperkt. Bij 50 MB wordt het weggezet als `overdrachten.1.log` en de vier meest recente archieven blijven bewaard, samen maximaal ongeveer 250 MB. Een bestaand groot log gaat bij de eerste nieuwe regel in zijn geheel naar `overdrachten.1.log` en verdwijnt na vier rotaties vanzelf.
+
+### Getest
+
+- 44 controles met echte rsync, de 29 van versie 0.9.29 plus 15 nieuwe. Een doelmap met alleen `.DS_Store` wordt verwijderd en de sync eindigt zonder fout, terwijl `.DS_Store` in bestaande mappen blijft staan. Datumherstel slaat verdwenen paden over, maar meldt een onbereikbare bronschijf en een ontbrekend doelbestand nog steeds als fout. Het log roteert bij de ingestelde grens: precies vier archieven, en de nieuwste regels staan in het huidige log en in het logvenster.
+
 ## [0.9.29] - 2026-12-07
 
 ### Gewijzigd

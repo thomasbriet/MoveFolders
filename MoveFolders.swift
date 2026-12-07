@@ -822,6 +822,10 @@ class Controller: NSObject, NSWindowDelegate, NSApplicationDelegate, NSMenuDeleg
     var transferLogWindow: NSWindow?
     var transferLogTextView: NSTextView?
     var transferLogFileHandle: FileHandle?
+    // Het log wordt bij deze grootte weggezet als overdrachten.1.log; de oudste versies vervallen.
+    var transferLogBytes: UInt64 = 0
+    let transferLogMaxBytes: UInt64 = 50 * 1024 * 1024
+    let transferLogArchiveCount = 4
     var transferLogPendingWindowText = ""
     var transferLogWindowFlushScheduled = false
     let transferLogQueue = DispatchQueue(label: "MoveFolders.transferLog")
@@ -7742,6 +7746,26 @@ class Controller: NSObject, NSWindowDelegate, NSApplicationDelegate, NSMenuDeleg
         textView.scrollToEndOfDocument(nil)
     }
 
+    func transferLogArchiveURL(_ index: Int) -> URL {
+        transferLogURL.deletingLastPathComponent().appendingPathComponent("overdrachten.\(index).log")
+    }
+
+    // Alleen aanroepen op transferLogQueue.
+    func rotateTransferLog() throws {
+        let fm = FileManager.default
+        transferLogFileHandle?.synchronizeFile()
+        transferLogFileHandle?.closeFile()
+        transferLogFileHandle = nil
+        try? fm.removeItem(at: transferLogArchiveURL(transferLogArchiveCount))
+        for index in stride(from: transferLogArchiveCount - 1, through: 1, by: -1) where fm.fileExists(atPath: transferLogArchiveURL(index).path) {
+            try fm.moveItem(at: transferLogArchiveURL(index), to: transferLogArchiveURL(index + 1))
+        }
+        try fm.moveItem(at: transferLogURL, to: transferLogArchiveURL(1))
+        fm.createFile(atPath: transferLogURL.path, contents: nil)
+        transferLogFileHandle = try FileHandle(forWritingTo: transferLogURL)
+        transferLogBytes = 0
+    }
+
     func recentTransferLogText(maxBytes: UInt64 = 5 * 1024 * 1024) -> String {
         return transferLogQueue.sync {
             transferLogFileHandle?.synchronizeFile()
@@ -7757,7 +7781,7 @@ class Controller: NSObject, NSWindowDelegate, NSApplicationDelegate, NSMenuDeleg
             var text = String(decoding: data, as: UTF8.self)
             if start > 0, let newline = text.firstIndex(of: "\n") {
                 text = String(text[text.index(after: newline)...])
-                text = "— Alleen de laatste 5 MB wordt hier getoond; het volledige logbestand blijft bewaard. —\n" + text
+                text = "— Alleen de laatste 5 MB wordt hier getoond; oudere regels staan in het volledige logbestand en in overdrachten.1–\(transferLogArchiveCount).log. —\n" + text
             }
             return text.isEmpty ? "Nog geen overdrachten gelogd.\n" : text
         }
@@ -7849,10 +7873,14 @@ class Controller: NSObject, NSWindowDelegate, NSApplicationDelegate, NSMenuDeleg
                 }
                 if self.transferLogFileHandle == nil {
                     self.transferLogFileHandle = try FileHandle(forWritingTo: self.transferLogURL)
-                    self.transferLogFileHandle?.seekToEndOfFile()
+                    self.transferLogBytes = self.transferLogFileHandle?.seekToEndOfFile() ?? 0
                 }
                 if let data = line.data(using: .utf8) {
+                    if self.transferLogBytes > 0 && self.transferLogBytes + UInt64(data.count) > self.transferLogMaxBytes {
+                        try self.rotateTransferLog()
+                    }
                     self.transferLogFileHandle?.write(data)
+                    self.transferLogBytes += UInt64(data.count)
                 }
             } catch {
                 print("MoveFolders overdrachtslog kon niet worden geschreven: \(error.localizedDescription)")
