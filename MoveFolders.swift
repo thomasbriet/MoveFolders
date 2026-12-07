@@ -493,6 +493,7 @@ class Controller: NSObject, NSWindowDelegate, NSApplicationDelegate, NSMenuDeleg
         let supportsNoOwner: Bool
         let supportsNoGroup: Bool
         let supportsIconv: Bool
+        var supportsPerishableFilter = false
     }
 
     lazy var rsyncConfig: RSyncConfig = detectRsyncConfig()
@@ -503,6 +504,24 @@ class Controller: NSObject, NSWindowDelegate, NSApplicationDelegate, NSMenuDeleg
 
     func shellQuote(_ value: String) -> String {
         return "'" + value.replacingOccurrences(of: "'", with: "'\\''") + "'"
+    }
+
+    // --help en --version zeggen hier niets betrouwbaars; daarom een echte proef in een tijdelijke map.
+    func rsyncHonorsPerishableFilter(_ path: String) -> Bool {
+        let fm = FileManager.default
+        let root = (NSTemporaryDirectory() as NSString).appendingPathComponent("MoveFolders-rsynctest-\(UUID().uuidString)")
+        defer { try? fm.removeItem(atPath: root) }
+        let src = (root as NSString).appendingPathComponent("src")
+        let staleDir = (root as NSString).appendingPathComponent("dst/weg")
+        do {
+            try fm.createDirectory(atPath: src, withIntermediateDirectories: true)
+            try fm.createDirectory(atPath: staleDir, withIntermediateDirectories: true)
+            guard fm.createFile(atPath: (staleDir as NSString).appendingPathComponent(".DS_Store"), contents: Data()) else { return false }
+        } catch {
+            return false
+        }
+        let result = runCommand("\(shellQuote(path)) -r --delete --filter='-p .DS_Store' \(shellQuote(src + "/")) \(shellQuote((root as NSString).appendingPathComponent("dst") + "/"))")
+        return result.exitCode == 0 && !fm.fileExists(atPath: staleDir)
     }
 
     func detectRsyncConfig() -> RSyncConfig {
@@ -519,7 +538,7 @@ class Controller: NSObject, NSWindowDelegate, NSApplicationDelegate, NSMenuDeleg
             let help = runCommand("\(quoted) --help").output.lowercased()
             let supportsNoOwner = runCommand("\(quoted) --no-owner --version").exitCode == 0
             let supportsNoGroup = runCommand("\(quoted) --no-group --version").exitCode == 0
-            let config = RSyncConfig(
+            var config = RSyncConfig(
                 path: path,
                 supportsProtectArgs: help.contains("--protect-args"),
                 supportsInfo: help.contains("--info"),
@@ -533,8 +552,9 @@ class Controller: NSObject, NSWindowDelegate, NSApplicationDelegate, NSMenuDeleg
                 supportsNoGroup: supportsNoGroup,
                 supportsIconv: help.contains("--iconv")
             )
+            config.supportsPerishableFilter = rsyncHonorsPerishableFilter(path)
             log("Rsync geselecteerd: \(path)")
-            log("Rsync features: info=\(config.supportsInfo) outFormat=\(config.supportsOutFormat) protectArgs=\(config.supportsProtectArgs) crtimes=\(config.supportsCrtimes) xattrs=\(config.supportsXattrs || config.supportsExtendedAttributes) noOwner=\(config.supportsNoOwner) noGroup=\(config.supportsNoGroup) iconv=\(config.supportsIconv)")
+            log("Rsync features: info=\(config.supportsInfo) outFormat=\(config.supportsOutFormat) protectArgs=\(config.supportsProtectArgs) crtimes=\(config.supportsCrtimes) xattrs=\(config.supportsXattrs || config.supportsExtendedAttributes) noOwner=\(config.supportsNoOwner) noGroup=\(config.supportsNoGroup) iconv=\(config.supportsIconv) perishable=\(config.supportsPerishableFilter)")
             return config
         }
 
@@ -555,8 +575,11 @@ class Controller: NSObject, NSWindowDelegate, NSApplicationDelegate, NSMenuDeleg
     }
 
     func rsyncFlags(includeUpdate: Bool = false, includePartial: Bool = false, includeInplace: Bool = false, includeDryRun: Bool = false, includeItemize: Bool = false, includeProgress: Bool = false, includePerFileProgress: Bool = false, includeStats: Bool = false, includeXattrs: Bool = true, includePermissions: Bool = true, includeDelete: Bool = false, outFormatMarker: String? = nil) -> String {
-        var flags: [String] = ["-ah", "--modify-window=2", "--exclude '.DS_Store'"]
         let cfg = rsyncConfig
+        // Perishable: .DS_Store blijft uitgesloten, maar houdt het verwijderen van een verder lege map
+        // niet meer tegen. Anders eindigt iedere sync met "cannot delete non-empty directory".
+        let dsStoreFilter = cfg.supportsPerishableFilter ? "--filter='-p .DS_Store'" : "--exclude '.DS_Store'"
+        var flags: [String] = ["-ah", "--modify-window=2", dsStoreFilter]
 
         if includeDryRun { flags.append("-n") }
         if includeUpdate { flags.append("--update") }
