@@ -3197,6 +3197,12 @@ class Controller: NSObject, NSWindowDelegate, NSApplicationDelegate, NSMenuDeleg
         return FileManager.default.fileExists(atPath: normalizePath(path), isDirectory: &isDirectory) && isDirectory.boolValue
     }
 
+    // Een pad dat tijdens of door de overdracht van de bron is verdwenen, heeft geen datum meer om te
+    // herstellen. Alleen wanneer de bronmap zelf bereikbaar is; een losgekoppelde schijf blijft een fout.
+    func sourcePathVanished(_ sourcePath: String, srcBase: String) -> Bool {
+        !FileManager.default.fileExists(atPath: sourcePath) && directoryExists(atPath: srcBase)
+    }
+
     func sanitizedRemountURL(_ url: URL) -> URL? {
         guard var components = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return nil }
         components.password = nil
@@ -4410,6 +4416,7 @@ class Controller: NSObject, NSWindowDelegate, NSApplicationDelegate, NSMenuDeleg
                 failures.append(DirectoryTimestampRepairFailure(path: relativePath, reason: "ongeldig relatief pad"))
                 continue
             }
+            if sourcePathVanished(sourcePath, srcBase: srcBase) { continue }
 
             do {
                 let sourceAttributes = try fm.attributesOfItem(atPath: sourcePath)
@@ -4462,6 +4469,7 @@ class Controller: NSObject, NSWindowDelegate, NSApplicationDelegate, NSMenuDeleg
               let destinationPath = safeSyncPath(relativePath: relativePath, basePath: dstBase) else {
             return .failed("ongeldig relatief pad")
         }
+        if sourcePathVanished(sourcePath, srcBase: srcBase) { return .skipped }
 
         let fm = FileManager.default
         do {
